@@ -36,6 +36,7 @@ _OVERLAP_COLOR = "#e53935"
 
 class TreeViewerWindow(QMainWindow):
     """Two-pane desktop window: PyVista 3D viewport on the left, white node tree on the right."""
+    # Initialize the 3D tree viewer window, build meshes/edges/overlaps, and render the scene.
     def __init__(self, tree: Tree, title: str = "CoreMaker 3D Tree Viewer", opacity: float = 1.0, parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -77,12 +78,14 @@ class TreeViewerWindow(QMainWindow):
         self._surface_actors: dict[PurePath, object] = {}
         self._edge_actors: dict[PurePath, object] = {}
         self._slice_actors: dict[PurePath, object] = {}
+        self._cap_actors: dict[PurePath, object] = {}
         self._overlap_actors: list[object] = []
 
         # Build the two-pane Qt layout and render the initial 3D scene.
         self._build_ui()
         self._rebuild_scene(reset_camera=True)
 
+    # Compute the overall 3D bounding box enclosing all valid node meshes.
     def _compute_scene_bounds(self) -> tuple[float, float, float, float, float, float]:
         valid = [m for m in self.meshes.values() if m is not None and m.n_points > 0]
         if not valid:
@@ -98,6 +101,7 @@ class TreeViewerWindow(QMainWindow):
         )
 
 
+    # Compute the 3D center point of the scene from its overall bounding box.
     def _compute_scene_center(self) -> np.ndarray:
         xmin, xmax, ymin, ymax, zmin, zmax = self._scene_bounds
         return np.array([(xmin + xmax) / 2.0, (ymin + ymax) / 2.0, (zmin + zmax) / 2.0], dtype=float)
@@ -172,8 +176,9 @@ class TreeViewerWindow(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([850, 270])
 
+    # Remove all surface, edge, slice, cap, and overlap actors from the viewport.
     def _clear_mesh_actors(self) -> None:
-        for actor_dict in (self._surface_actors, self._edge_actors, self._slice_actors):
+        for actor_dict in (self._surface_actors, self._edge_actors, self._slice_actors, self._cap_actors):
             for actor in actor_dict.values():
                 self.plotter.remove_actor(actor, render=False)
             actor_dict.clear()
@@ -181,6 +186,7 @@ class TreeViewerWindow(QMainWindow):
             self._overlap_renderer.RemoveActor(actor)
         self._overlap_actors.clear()
 
+    # Add a solid red mesh actor to the always-on-top overlay renderer for overlaps.
     def _add_overlap_actor(
         self,
         mesh: pv.PolyData,
@@ -200,6 +206,16 @@ class TreeViewerWindow(QMainWindow):
         self._overlap_renderer.AddActor(actor)
         return actor
 
+    # Triangulate 2D cut-plane slice contours so only material regions (not holes) are filled.
+    @staticmethod
+    def _triangulate_slice_cap(sliced: pv.PolyData) -> pv.PolyData:
+        """Triangulate 2D cut-plane contours, leaving nested holes (empty interiors) unfilled."""
+        triangulator = vtk.vtkContourTriangulator()
+        triangulator.SetInputData(sliced)
+        triangulator.Update()
+        return pv.wrap(triangulator.GetOutput())
+
+    # Slightly inflate an overlap mesh around its center to prevent Z-fighting.
     @staticmethod
     def _inflate_slightly(mesh: pv.PolyData, factor: float = 1.0015) -> pv.PolyData:
         """Inflate an overlap mesh slightly around its center to avoid coplanar Z-fighting."""
@@ -208,6 +224,7 @@ class TreeViewerWindow(QMainWindow):
         copy.points = center + (copy.points - center) * factor
         return copy
 
+    # Clear and redraw all selected nodes, cutting-plane caps/slices, and red overlap regions.
     def _rebuild_scene(self, reset_camera: bool = False) -> None:
         """Clear and redraw only the currently selected nodes (and any red overlaps).
 
@@ -239,6 +256,7 @@ class TreeViewerWindow(QMainWindow):
                             opacity=self.opacity,
                             lighting=False,
                             show_edges=False,
+                            culling="back",
                             render=False,
                         )
                     clipped_edges = extract_clean_edges(clipped)
@@ -251,9 +269,20 @@ class TreeViewerWindow(QMainWindow):
                             render=False,
                         )
 
-                # Crisp 2D cross-section boundary right on the cutting plane
+                # Crisp 2D cross-section boundary (and material-only fill) right on the cutting plane
                 sliced = mesh.slice(normal=self._cut_normal, origin=self._cut_origin)
                 if sliced.n_points > 0:
+                    if has_material:
+                        cap = self._triangulate_slice_cap(sliced)
+                        if cap.n_points > 0 and cap.n_cells > 0:
+                            self._cap_actors[path] = self.plotter.add_mesh(
+                                cap,
+                                color=color,
+                                opacity=self.opacity,
+                                lighting=False,
+                                show_edges=False,
+                                render=False,
+                            )
                     self._slice_actors[path] = self.plotter.add_mesh(
                         sliced,
                         color=_BORDER_COLOR,
@@ -319,11 +348,13 @@ class TreeViewerWindow(QMainWindow):
             self.plotter.reset_camera()
         self.plotter.render()
 
+    # Update the selected node set and redraw the scene when a tree checkbox changes.
     def _on_selection_change(self, selected_paths: set[PurePath]) -> None:
         """Called by NodeSelectorPanel whenever any node checkbox is toggled."""
         self._selected_paths = selected_paths
         self._rebuild_scene(reset_camera=False)
 
+    # Update the cutting-plane normal/origin and redraw as the user drags the 3D plane widget.
     def _on_plane_moved(self, normal: tuple[float, float, float], origin: tuple[float, float, float]) -> None:
         """Called continuously by PyVista's 3D plane widget as the user drags or tilts it."""
         norm_arr = np.asarray(normal, dtype=float)
@@ -334,6 +365,7 @@ class TreeViewerWindow(QMainWindow):
         self._rebuild_scene(reset_camera=False)
 
     
+    # Create and attach the interactive 3D cutting-plane widget to the viewport.
     def _install_plane_widget(self) -> None:
         self.plotter.clear_plane_widgets()
         self.plotter.add_plane_widget(
@@ -346,6 +378,7 @@ class TreeViewerWindow(QMainWindow):
             color="#444444",
         )
 
+    # Enable or disable the cutting plane and its axis/flip controls.
     def _on_cut_toggled(self, enabled: bool) -> None:
         self._cut_enabled = enabled
         for widget in (self.btn_xy, self.btn_xz, self.btn_yz, self.btn_flip):
@@ -356,6 +389,7 @@ class TreeViewerWindow(QMainWindow):
             self.plotter.clear_plane_widgets()
         self._rebuild_scene(reset_camera=False)
 
+    # Align the cutting plane to 'xy', 'xz', 'yz', or a custom normal vector and optional origin.
     def set_cut_plane(
         self,
         plane: str | tuple[float, float, float] = "xy",
@@ -383,11 +417,13 @@ class TreeViewerWindow(QMainWindow):
             self._install_plane_widget()
             self._rebuild_scene(reset_camera=False)
 
+    # Reverse which side of the cutting plane is kept visible.
     def flip_cut_side(self) -> None:
         """Flip which side of the cutting plane is kept."""
         self._cut_invert = not self._cut_invert
         self._rebuild_scene(reset_camera=False)
 
+    # Clean up the PyVista plotter and plane widgets when the window closes.
     def closeEvent(self, event) -> None:  # noqa: N802
         try:
             self.plotter.clear_plane_widgets()

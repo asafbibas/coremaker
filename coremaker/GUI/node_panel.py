@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("QT_API", "pyside6")
-
 from pathlib import PurePath
 from typing import Callable, Iterable
 
@@ -24,6 +22,7 @@ from PySide6.QtWidgets import (
 from coremaker.tree import Tree
 
 
+# Extract root paths and a parent-to-children mapping from a coremaker Tree.
 def build_tree_hierarchy(tree: Tree) -> tuple[list[PurePath], dict[PurePath, list[PurePath]]]:
     """Extract (roots, children_map) from a coremaker Tree."""
     children_map: dict[PurePath, list[PurePath]] = {path: [] for path in tree.nodes}
@@ -42,12 +41,14 @@ def build_tree_hierarchy(tree: Tree) -> tuple[list[PurePath], dict[PurePath, lis
     return roots, children_map
 
 
+# Create a small solid-color square QIcon from a hex color string.
 def _color_icon(hex_color: str) -> QIcon:
     pixmap = QPixmap(12, 12)
     pixmap.fill(QColor(hex_color))
     return QIcon(pixmap)
 
 
+# Apply a white background and dark text palette to a Qt widget.
 def _apply_white_palette(widget: QWidget) -> None:
     """Apply a crisp white background + dark text palette without breaking native Qt tree arrows."""
     palette = widget.palette()
@@ -71,6 +72,7 @@ class NodeSelectorPanel(QWidget):
     - Selecting or unselecting a parent node recursively toggles all of its children.
     """
 
+    # Initialize the node selector panel with All/None buttons and a collapsible checkbox tree.
     def __init__(
         self,
         tree: Tree,
@@ -130,6 +132,7 @@ class NodeSelectorPanel(QWidget):
         self.tree_widget.expandAll()
         self.tree_widget.itemChanged.connect(self._on_item_changed)
 
+    # Populate the QTreeWidget recursively from the coremaker Tree hierarchy.
     def _populate(self, initial_set: set[PurePath]) -> None:
         def _add(path: PurePath, parent_item: QTreeWidgetItem | None) -> None:
             label = path.name or str(path)
@@ -140,6 +143,8 @@ class NodeSelectorPanel(QWidget):
                 0,
                 Qt.CheckState.Checked if path in initial_set else Qt.CheckState.Unchecked,
             )
+            if path in self.colors:
+                item.setIcon(0, _color_icon(self.colors[path]))
 
             if parent_item is None:
                 self.tree_widget.addTopLevelItem(item)
@@ -153,13 +158,14 @@ class NodeSelectorPanel(QWidget):
         for root in self.roots:
             _add(root, None)
 
+    # Recursively set the checkbox state of a tree item and all its descendants.
     def _set_subtree_checked(self, item: QTreeWidgetItem, state: Qt.CheckState) -> None:
         item.setCheckState(0, state)
         for i in range(item.childCount()):
             self._set_subtree_checked(item.child(i), state)
 
+    # Handle checkbox toggles by propagating the state to children and notifying the viewer.
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        """Handle checkbox clicks: cascade the new state to all children, then notify the 3D view."""
         if self._updating or column != 0:
             return
         self._updating = True
@@ -171,6 +177,7 @@ class NodeSelectorPanel(QWidget):
             self._updating = False
         self.on_selection_change(self.get_selected_paths())
 
+    # Programmatically select or unselect a node and its children, then notify the viewer.
     def set_node_selected(self, path: PurePath, selected: bool) -> None:
         """Programmatically select or unselect a node (and recursively its children)."""
         item = self._items[path]
@@ -182,14 +189,17 @@ class NodeSelectorPanel(QWidget):
             self._updating = False
         self.on_selection_change(self.get_selected_paths())
 
+    # Programmatically expand or collapse a node's subtree in the tree widget.
     def set_node_expanded(self, path: PurePath, expanded: bool) -> None:
         """Programmatically expand or collapse a node's children in the tree list."""
         self._items[path].setExpanded(expanded)
 
+    # Return True if the given node is currently expanded in the tree widget.
     def is_node_expanded(self, path: PurePath) -> bool:
         """Return whether a node is currently expanded in the tree list."""
         return self._items[path].isExpanded()
 
+    # Return the set of all node paths whose checkboxes are currently checked.
     def get_selected_paths(self) -> set[PurePath]:
         """Return the set of currently selected node paths."""
         return {
@@ -198,6 +208,7 @@ class NodeSelectorPanel(QWidget):
             if item.checkState(0) == Qt.CheckState.Checked
         }
 
+    # Check all node checkboxes and notify the viewer.
     def select_all(self) -> None:
         self._updating = True
         try:
@@ -207,6 +218,7 @@ class NodeSelectorPanel(QWidget):
             self._updating = False
         self.on_selection_change(self.get_selected_paths())
 
+    # Uncheck all node checkboxes and notify the viewer.
     def clear_all(self) -> None:
         self._updating = True
         try:

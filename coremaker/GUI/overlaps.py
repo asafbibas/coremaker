@@ -15,6 +15,7 @@ from coremaker.protocols.geometry import Geometry
 from coremaker.tree import Tree
 
 
+# Build a mapping from each node path to the set of all its ancestor paths.
 def build_ancestors_map(tree: Tree) -> dict[PurePath, set[PurePath]]:
     """Return a mapping from each node path to the set of all its ancestor paths."""
     roots, children_map = build_tree_hierarchy(tree)
@@ -31,6 +32,7 @@ def build_ancestors_map(tree: Tree) -> dict[PurePath, set[PurePath]]:
     return ancestors
 
 
+# Decide whether two nodes should be checked for overlap using the material-aware parent-child rule.
 def should_check_pair(
     path_a: PurePath,
     path_b: PurePath,
@@ -51,6 +53,7 @@ def should_check_pair(
     return True
 
 
+# Return the 3D bounding-box intersection if two boxes strictly overlap on all three axes.
 def _strict_bounds_overlap(
     bounds_a: tuple[float, ...],
     bounds_b: tuple[float, ...],
@@ -69,6 +72,7 @@ def _strict_bounds_overlap(
     return None
 
 
+# Return True if the given geometry is an axis-aligned Box.
 def _is_axis_aligned_box(geo: Geometry | None) -> bool:
     if not isinstance(geo, Box):
         return False
@@ -80,6 +84,7 @@ def _is_axis_aligned_box(geo: Geometry | None) -> bool:
     )
 
 
+# Compute the 3D overlap mesh between two meshes, or return None if they do not strictly overlap.
 def compute_pair_overlap(
     mesh_a: pv.PolyData,
     mesh_b: pv.PolyData,
@@ -108,6 +113,7 @@ def compute_pair_overlap(
     return None
 
 
+# Find and return all strictly overlapping 3D mesh regions among the currently selected nodes.
 def compute_selected_overlaps(
     tree: Tree,
     selected_paths: set[PurePath],

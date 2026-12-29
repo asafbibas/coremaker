@@ -21,6 +21,7 @@ from coremaker.transform import Transform
 from coremaker.tree import Tree
 
 
+# Convert a coremaker Transform into a dense 4x4 float numpy matrix.
 def _dense_matrix(transform: Transform) -> np.ndarray:
     """Return a dense 4x4 float numpy array from a coremaker Transform."""
     if transform.is_sparse():
@@ -28,6 +29,7 @@ def _dense_matrix(transform: Transform) -> np.ndarray:
     return np.asarray(transform.matrix, dtype=float)
 
 
+# Compute a 3x3 rotation matrix that aligns the Z-axis (0, 0, 1) with the given axis.
 def _rotation_from_z_to_axis(axis: tuple[float, float, float] | np.ndarray) -> np.ndarray:
     """Return a 3x3 rotation matrix mapping (0, 0, 1) onto `axis`."""
     target = np.asarray(axis, dtype=float)
@@ -50,6 +52,7 @@ def _rotation_from_z_to_axis(axis: tuple[float, float, float] | np.ndarray) -> n
     return np.eye(3) + vx + (vx @ vx) * ((1.0 - c) / (s * s))
 
 
+# Convert a Box geometry into a triangulated PyVista PolyData mesh.
 def _box_to_mesh(geo: Box) -> pv.PolyData:
     dx, dy, dz = (float(v) for v in geo.dimensions)
     mesh = pv.Cube(center=(0.0, 0.0, 0.0), x_length=dx, y_length=dy, z_length=dz)
@@ -57,6 +60,7 @@ def _box_to_mesh(geo: Box) -> pv.PolyData:
     return mesh.triangulate()
 
 
+# Convert a FiniteCylinder geometry into a capped, triangulated PyVista PolyData mesh.
 def _cylinder_to_mesh(geo: FiniteCylinder, resolution: int = 64) -> pv.PolyData:
     axis = np.asarray(geo.axis, dtype=float)
     axis = axis / np.linalg.norm(axis)
@@ -71,6 +75,7 @@ def _cylinder_to_mesh(geo: FiniteCylinder, resolution: int = 64) -> pv.PolyData:
     return mesh.triangulate()
 
 
+# Convert an Annulus geometry into a closed hollow-tube PyVista PolyData mesh.
 def _annulus_to_mesh(geo: Annulus, resolution: int = 64) -> pv.PolyData:
     """Build a closed, watertight hollow tube mesh (outer wall, inner wall, top & bottom ring caps)."""
     r_in = float(geo.inner_radius)
@@ -108,6 +113,7 @@ def _annulus_to_mesh(geo: Annulus, resolution: int = 64) -> pv.PolyData:
     return pv.PolyData(points, faces).triangulate()
 
 
+# Convert a HexPrism geometry into a triangulated PyVista PolyData mesh.
 def _hexprism_to_mesh(geo: HexPrism) -> pv.PolyData:
     cx, cy, cz = (float(v) for v in geo.center)
     radius = float(geo.pitch) / sqrt(3.0)
@@ -129,6 +135,7 @@ def _hexprism_to_mesh(geo: HexPrism) -> pv.PolyData:
     return pv.PolyData(points, faces).triangulate()
 
 
+# Convert a Ball geometry into a triangulated spherical PyVista PolyData mesh.
 def _ball_to_mesh(geo: Ball, resolution: int = 36) -> pv.PolyData:
     mesh = pv.Sphere(
         radius=float(geo.radius),
@@ -139,6 +146,7 @@ def _ball_to_mesh(geo: Ball, resolution: int = 36) -> pv.PolyData:
     return mesh.triangulate()
 
 
+# Extract sharp boundary and feature edges from a mesh while hiding coplanar triangle diagonals.
 def extract_clean_edges(mesh: pv.PolyData, feature_angle: float = 25.0) -> pv.PolyData:
     """Extract sharp CAD-like boundary edges (no flat-face triangle diagonals).
 
@@ -156,6 +164,7 @@ def extract_clean_edges(mesh: pv.PolyData, feature_angle: float = 25.0) -> pv.Po
     )
 
 
+# Dispatch any supported world-space coremaker Geometry to its PyVista PolyData mesh.
 def geometry_to_mesh(geo: Geometry | None) -> pv.PolyData | None:
     """Convert a world-space 3D coremaker Geometry into a PyVista PolyData mesh."""
     if geo is None or isinstance(geo, _InfiniteGeometry):
@@ -174,15 +183,38 @@ def geometry_to_mesh(geo: Geometry | None) -> pv.PolyData | None:
         parts = [m for sub in geo.geometries if (m := geometry_to_mesh(sub)) is not None]
         return pv.merge(parts).extract_surface().triangulate() if parts else None
     if isinstance(geo, ConcreteHoledGeometry):
-        parts = [
-            m
-            for g in (geo.inclusive, *geo.internal_exclusives, *geo.external_exclusives)
-            if (m := geometry_to_mesh(g)) is not None
+        base = geometry_to_mesh(geo.inclusive)
+        if base is None:
+            return None
+        for ext in geo.external_exclusives:
+            hole = geometry_to_mesh(ext)
+            if hole is not None and hole.n_points > 0:
+                try:
+                    base_clean = base.clean().triangulate().compute_normals(
+                        consistent_normals=True, auto_orient_normals=True
+                    )
+                    hole_clean = hole.clean().triangulate().compute_normals(
+                        consistent_normals=True, auto_orient_normals=True
+                    )
+                    diff = base_clean.boolean_difference(hole_clean)
+                    if diff is not None and diff.n_points > 0 and diff.n_cells > 0:
+                        # Remove any stray triangles outside the original inclusive shape
+                        diff = diff.compute_implicit_distance(base_clean)
+                        diff = diff.clip_scalar(scalars="implicit_distance", value=1e-3, invert=True)
+                        if diff.n_points > 0 and diff.n_cells > 0:
+                            base = diff.extract_surface().triangulate()
+                except Exception:
+                    pass
+        internal_parts = [
+            m for g in geo.internal_exclusives if (m := geometry_to_mesh(g)) is not None
         ]
-        return pv.merge(parts).extract_surface().triangulate() if parts else None
+        if internal_parts:
+            return pv.merge([base, *internal_parts]).extract_surface().triangulate()
+        return base
     return None
 
 
+# Transform every node's local geometry in a Tree into world coordinates.
 def tree_to_world_geometries(tree: Tree) -> dict[PurePath, Geometry | None]:
     """Return each node's geometry transformed from local coordinates into world coordinates."""
     memdict: dict[PurePath, Transform] = {}
@@ -196,6 +228,7 @@ def tree_to_world_geometries(tree: Tree) -> dict[PurePath, Geometry | None]:
     return world_geos
 
 
+# Convert all nodes in a coremaker Tree into world-space PyVista PolyData meshes.
 def tree_to_meshes(tree: Tree) -> dict[PurePath, pv.PolyData | None]:
     """Build world-space PyVista meshes for every node in a coremaker Tree."""
     world_geos = tree_to_world_geometries(tree)
