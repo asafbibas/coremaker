@@ -8,17 +8,17 @@ from pathlib import PurePath
 import numpy as np
 import pyvista as pv
 
-from coremaker.geometries.annulus import Annulus
-from coremaker.geometries.ball import Ball
-from coremaker.geometries.box import Box
-from coremaker.geometries.cylinder import FiniteCylinder
-from coremaker.geometries.hex import HexPrism
-from coremaker.geometries.holed import ConcreteHoledGeometry
-from coremaker.geometries.infinite import _InfiniteGeometry
-from coremaker.geometries.union import ConcreteUnionGeometry
-from coremaker.protocols.geometry import Geometry
-from coremaker.transform import Transform
-from coremaker.tree import Tree
+from ..geometries.annulus import Annulus
+from ..geometries.ball import Ball
+from ..geometries.box import Box
+from ..geometries.cylinder import FiniteCylinder
+from ..geometries.hex import HexPrism
+from ..geometries.holed import ConcreteHoledGeometry
+from ..geometries.infinite import _InfiniteGeometry
+from ..geometries.union import ConcreteUnionGeometry
+from ..protocols.geometry import Geometry
+from ..transform import Transform
+from ..tree import Tree
 
 
 # Convert a coremaker Transform into a dense 4x4 float numpy matrix.

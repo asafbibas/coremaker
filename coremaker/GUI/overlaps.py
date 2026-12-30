@@ -11,11 +11,11 @@ import numpy as np
 import pyvista as pv
 import vtk
 
-from coremaker.geometries.box import Box
-from coremaker.GUI.meshes import _dense_matrix
-from coremaker.GUI.node_panel import build_tree_hierarchy
-from coremaker.protocols.geometry import Geometry
-from coremaker.tree import Tree
+from ..geometries.box import Box
+from .meshes import _dense_matrix
+from .node_panel import build_tree_hierarchy
+from ..protocols.geometry import Geometry
+from ..tree import Tree
 
 
 # Build a mapping from each node path to the set of all its ancestor paths.

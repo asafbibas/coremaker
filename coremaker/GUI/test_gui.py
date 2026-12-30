@@ -18,28 +18,23 @@ Launch the overlapping-boxes 3D demo (shows red overlap):
 
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path, PurePath
+from pathlib import PurePath
 
 import isotopes
-import numpy as np
-from PySide6.QtWidgets import QApplication
-from coremaker.grids.cartgrid import CartesianGrid, cartesian_sites
-from coremaker.grids.lattice import CartesianLattice
-from coremaker.geometries.annulus import Annulus
-from coremaker.geometries.ball import Ball
-from coremaker.geometries.box import Box
-from coremaker.geometries.cylinder import FiniteCylinder
-from coremaker.geometries.hex import HexPrism
-from coremaker.GUI.app import ViewerWindow, display_interface
-from coremaker.GUI.meshes import extract_clean_edges, geometry_to_mesh, tree_to_meshes
-from coremaker.geometries.holed import ConcreteHoledGeometry
-from coremaker.materials.aluminium import aluminium
-from coremaker.materials.mixture import Mixture
-from coremaker.transform import Transform
-from coremaker.tree import Node, Tree
-from coremaker.surfaces.sphere import Sphere
+
+from ..core import Core
+from ..geometries.annulus import Annulus
+from ..geometries.ball import Ball
+from ..geometries.box import Box
+from ..geometries.cylinder import FiniteCylinder
+from ..geometries.hex import HexPrism
+from ..geometries.holed import ConcreteHoledGeometry
+from ..grids.cartgrid import CartesianGrid, cartesian_sites
+from ..grids.lattice import CartesianLattice
+from ..materials.aluminium import aluminium
+from ..materials.mixture import Mixture
+from ..tree import Node, Tree
+from .app import display_interface
 
 
 # Build a demo Tree with a 10x10x10 outer Box filled by four 5x5x10 quadrant Boxes.
@@ -225,9 +220,7 @@ def make_boxes_with_nested_spheres_tree() -> Tree:
 
 def make_core_example():
     """Create a Core combining a fixed ex-grid Tree (pool + reflector + lattice) and a populated Grid."""
-    from coremaker.core import Core
-    from coremaker.grids.cartgrid import CartesianGrid, cartesian_sites
-    from coremaker.grids.lattice import CartesianLattice
+    
 
     # 1. Define two movable rod Trees: a fuel rod (cladding + fuel meat) and a control rod
     fuel_rod = Tree(type_key="fuel_rod")
