@@ -22,19 +22,19 @@ from pathlib import PurePath
 
 import isotopes
 
-from ..core import Core
-from ..geometries.annulus import Annulus
-from ..geometries.ball import Ball
-from ..geometries.box import Box
-from ..geometries.cylinder import FiniteCylinder
-from ..geometries.hex import HexPrism
-from ..geometries.holed import ConcreteHoledGeometry
-from ..grids.cartgrid import CartesianGrid, cartesian_sites
-from ..grids.lattice import CartesianLattice
-from ..materials.aluminium import aluminium
-from ..materials.mixture import Mixture
-from ..tree import Node, Tree
-from .app import display_interface
+from coremaker.core import Core
+from coremaker.geometries.annulus import Annulus
+from coremaker.geometries.ball import Ball
+from coremaker.geometries.box import Box
+from coremaker.geometries.cylinder import FiniteCylinder
+from coremaker.geometries.hex import HexPrism
+from coremaker.geometries.holed import ConcreteHoledGeometry
+from coremaker.grids.cartgrid import CartesianGrid, cartesian_sites
+from coremaker.grids.lattice import CartesianLattice
+from coremaker.materials.aluminium import aluminium
+from coremaker.materials.mixture import Mixture
+from coremaker.tree import Node, Tree
+from coremaker.GUI.app import display_interface
 
 
 # Build a demo Tree with a 10x10x10 outer Box filled by four 5x5x10 quadrant Boxes.
@@ -315,7 +315,7 @@ def make_grid_example():
 # Entry point when running this file directly (e.g. `py -m coremaker.GUI.test_gui`).
 # Builds one of the demo objects above and hands it to `display_interface()` in app.py.
 if __name__ == "__main__":
-    mode = "grid"
+    mode = "core"
     if mode == "mixed":
         display_interface(make_mixed_shapes_tree(), title="Mixed Shapes — 3D Viewer")
     elif mode == "overlap":

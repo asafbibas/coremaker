@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..tree import Tree
+from coremaker.tree import Tree
 
 
 # Extract root paths and a parent-to-children mapping from a coremaker Tree.

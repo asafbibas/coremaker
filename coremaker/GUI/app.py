@@ -146,13 +146,13 @@ _PLANE_SPECS: dict[str, tuple[int, str, tuple[float, float, float]]] = {
 _INTERCEPT_RE = re.compile(r"^\s*(?:([xyzXYZ])\s*=\s*)?([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*$")
 
 
-class ViewerWindow(QMainWindow):
-    """Two-pane 3D viewer window: PyVista viewport on the left, collapsible node hierarchy on the right."""
+class TreeViewerWindow(QMainWindow):
+    """Two-pane desktop window: PyVista 3D viewport on the left, white node tree on the right."""
 
     def __init__(
         self,
-        obj: Tree | Grid | CoreProtocol,
-        title: str = "CoreMaker 3D Viewer",
+        tree: Tree | Grid | CoreProtocol,
+        title: str = "CoreMaker 3D Tree Viewer",
         opacity: float = 1.0,
         parent: QWidget | None = None,
     ):
@@ -160,12 +160,11 @@ class ViewerWindow(QMainWindow):
         self.setWindowTitle(title)
         self.resize(1160, 720)
 
-        if isinstance(obj, CoreProtocol):
-            tree, initially_collapsed, hide_relation_paths = core_to_display_tree(obj)
-        elif isinstance(obj, Grid):
-            tree, initially_collapsed, hide_relation_paths = grid_to_display_tree(obj)
+        if isinstance(tree, CoreProtocol):
+            tree, initially_collapsed, hide_relation_paths = core_to_display_tree(tree)
+        elif isinstance(tree, Grid):
+            tree, initially_collapsed, hide_relation_paths = grid_to_display_tree(tree)
         else:
-            tree = obj
             initially_collapsed = set()
             hide_relation_paths = set()
 
@@ -1023,14 +1022,18 @@ class ViewerWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def display_interface(
-    obj: Tree | Grid | CoreProtocol,
-    title: str = "CoreMaker 3D Viewer",
+def show_tree(
+    tree: Tree | Grid | CoreProtocol,
+    title: str = "CoreMaker 3D Tree Viewer",
     opacity: float = 1.0,
-) -> ViewerWindow:
-    """Create or reuse a QApplication, open a ViewerWindow for a coremaker object (`Tree`, `Grid`, or `Core`)."""
+) -> TreeViewerWindow:
+    """Create or reuse a QApplication, open a TreeViewerWindow for `Tree`, `Grid`, or `Core`."""
     app = QApplication.instance() or QApplication(sys.argv)
-    window = ViewerWindow(obj=obj, title=title, opacity=opacity)
+    window = TreeViewerWindow(tree=tree, title=title, opacity=opacity)
     window.show()
     app.exec()
     return window
+
+
+show_grid = show_tree
+show_core = show_tree
