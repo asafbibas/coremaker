@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import os
-
+from collections.abc import Callable, Iterable
 from pathlib import PurePath
-from typing import Callable, Iterable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QTreeWidget,
@@ -39,6 +38,28 @@ def build_tree_hierarchy(tree: Tree) -> tuple[list[PurePath], dict[PurePath, lis
 
     roots = [path for path in tree.nodes if path not in has_parent]
     return roots, children_map
+
+
+# Build a mapping from each child node path to its relationship label relative to its parent.
+def build_relation_map(tree: Tree) -> dict[PurePath, str]:
+    """Return a mapping from child node paths to 'inclusive', 'exclusive', or 'externally exclusive'.
+
+    Root nodes (nodes without a parent in the tree) are omitted from the mapping.
+    """
+    relations: dict[PurePath, str] = {}
+    relation_sources: tuple[tuple[str, dict[PurePath, list]], ...] = (
+        ("inclusive", tree.inclusive),
+        ("exclusive", tree.exclusive),
+        ("externally exclusive", tree.external_exclusive),
+    )
+    for rel_label, edge_dict in relation_sources:
+        for parent, child_entries in edge_dict.items():
+            if parent not in tree.nodes:
+                continue
+            for child_path, _ in child_entries:
+                if child_path in tree.nodes:
+                    relations[child_path] = rel_label
+    return relations
 
 
 # Create a small solid-color square QIcon from a hex color string.
@@ -88,6 +109,7 @@ class NodeSelectorPanel(QWidget):
         self._updating = False
 
         self.roots, self.children_map = build_tree_hierarchy(tree)
+        self.relation_map = build_relation_map(tree)
         initial_set = set(tree.nodes.keys()) if initially_selected is None else set(initially_selected)
         self._items: dict[PurePath, QTreeWidgetItem] = {}
 
@@ -121,9 +143,14 @@ class NodeSelectorPanel(QWidget):
 
         # Collapsible white QTreeWidget keeping native expand/collapse arrows
         self.tree_widget = QTreeWidget()
+        self.tree_widget.setColumnCount(2)
         self.tree_widget.setHeaderHidden(True)
         self.tree_widget.setRootIsDecorated(True)
         self.tree_widget.setIndentation(18)
+        tree_header = self.tree_widget.header()
+        tree_header.setStretchLastSection(False)
+        tree_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tree_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         _apply_white_palette(self.tree_widget)
         _apply_white_palette(self.tree_widget.viewport())
         layout.addWidget(self.tree_widget)
@@ -134,15 +161,26 @@ class NodeSelectorPanel(QWidget):
 
     # Populate the QTreeWidget recursively from the coremaker Tree hierarchy.
     def _populate(self, initial_set: set[PurePath]) -> None:
+        rel_color = QColor("#666666")
+
         def _add(path: PurePath, parent_item: QTreeWidgetItem | None) -> None:
             label = path.name or str(path)
-            item = QTreeWidgetItem([label])
+            rel_label = "" if parent_item is None else self.relation_map.get(path, "")
+            item = QTreeWidgetItem([label, rel_label])
             item.setData(0, Qt.ItemDataRole.UserRole, path)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(
                 0,
                 Qt.CheckState.Checked if path in initial_set else Qt.CheckState.Unchecked,
             )
+            if rel_label:
+                item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setForeground(1, rel_color)
+                item.setToolTip(0, f"{label} ({rel_label})")
+                item.setToolTip(1, rel_label)
+            else:
+                item.setToolTip(0, label)
+
             if path in self.colors:
                 item.setIcon(0, _color_icon(self.colors[path]))
 
@@ -158,33 +196,42 @@ class NodeSelectorPanel(QWidget):
         for root in self.roots:
             _add(root, None)
 
+    # Return the displayed relationship label ('inclusive', 'exclusive', 'externally exclusive', or '').
+    def get_node_relation_label(self, path: PurePath) -> str:
+        """Return the relationship text shown to the right of `path` (empty string for roots)."""
+        return self._items[path].text(1)
+
     # Recursively set the checkbox state of a tree item and all its descendants.
     def _set_subtree_checked(self, item: QTreeWidgetItem, state: Qt.CheckState) -> None:
         item.setCheckState(0, state)
         for i in range(item.childCount()):
             self._set_subtree_checked(item.child(i), state)
 
-    # Handle checkbox toggles by propagating the state to children and notifying the viewer.
+    # Handle checkbox toggles: propagate to children only when the parent is collapsed.
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._updating or column != 0:
             return
-        self._updating = True
-        try:
-            state = item.checkState(0)
-            for i in range(item.childCount()):
-                self._set_subtree_checked(item.child(i), state)
-        finally:
-            self._updating = False
+        if not item.isExpanded():
+            self._updating = True
+            try:
+                state = item.checkState(0)
+                for i in range(item.childCount()):
+                    self._set_subtree_checked(item.child(i), state)
+            finally:
+                self._updating = False
         self.on_selection_change(self.get_selected_paths())
 
-    # Programmatically select or unselect a node and its children, then notify the viewer.
+    # Programmatically select or unselect a node (propagating to children only if collapsed), then notify the viewer.
     def set_node_selected(self, path: PurePath, selected: bool) -> None:
-        """Programmatically select or unselect a node (and recursively its children)."""
+        """Programmatically select or unselect a node (recursively only when the node is collapsed)."""
         item = self._items[path]
         state = Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked
         self._updating = True
         try:
-            self._set_subtree_checked(item, state)
+            if not item.isExpanded():
+                self._set_subtree_checked(item, state)
+            else:
+                item.setCheckState(0, state)
         finally:
             self._updating = False
         self.on_selection_change(self.get_selected_paths())

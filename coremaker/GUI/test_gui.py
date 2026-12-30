@@ -120,31 +120,28 @@ def make_overlapping_boxes_tree() -> Tree:
 def createSphere()->Tree:
     tree = Tree(type_key="Spheres")
 
-    root_path = PurePath("Sphere")
     U_mixture = Mixture.by_weight_density({isotopes.U: 19.1}, 23)
-    shell = ConcreteHoledGeometry(
-    inclusive=Ball(center=(0.0, 0.0, 0.0), radius=15),
-    internal_exclusives=[Ball(center=(0.0, 0.0, 0.0), radius=13)],
-    )
     shell1 = ConcreteHoledGeometry(
-        inclusive=Ball(center=(0.0, 0.0, 0.0), radius=10),
-        internal_exclusives=[Ball(center=(0.0, 0.0, 0.0), radius=9)],
+        inclusive=Ball(center=(0.0, 5.0, 0.0), radius=10),
+        internal_exclusives=[Ball(center=(0.0, 5.0, 0.0), radius=9)],
     )
     shell2 = ConcreteHoledGeometry(
-        inclusive=Ball(center=(0.0, 0.0, 0.0), radius=6),
-        internal_exclusives=[Ball(center=(0.0, 0.0, 0.0), radius=5)],)
-    root_node = Node(geometry=shell,mixture=U_mixture)
-    tree.nodes[root_path] = root_node
-    
-    box_a_path = root_path / "Sphere1"
+        inclusive=Ball(center=(5.0, 0.0, 0.0), radius=10),
+        internal_exclusives=[Ball(center=(5.0, 0.0, 0.0), radius=9)],
+    )
+    shell3 = ConcreteHoledGeometry(
+        inclusive=Ball(center=(0.0, 0.0, 5.0), radius=10),
+        internal_exclusives=[Ball(center=(0.0, 0.0, 5.0), radius=9)],
+    )
+    box_a_path = PurePath("Sphere1")
     box_a = Node(geometry=shell1, mixture=aluminium)
-    box_b_path = root_path / "Sphere2"
+    box_b_path = PurePath("Sphere2")
     box_b = Node(geometry=shell2, mixture=aluminium)
+    box_c_path = PurePath("Sphere3")
+    box_c = Node(geometry=shell3, mixture=aluminium)
     
-    
-    for p, n in ((box_a_path, box_a), (box_b_path, box_b)):
+    for p, n in ((box_a_path, box_a), (box_b_path, box_b), (box_c_path, box_c)):
         tree.nodes[p] = n
-        tree.inclusive[root_path] = [(box_a_path, box_a), (box_b_path, box_b)]
     return tree
 
 
@@ -170,10 +167,97 @@ def make_ball_with_cylinder_tree() -> Tree:
     return tree
 
 
+# Build a demo Tree with a big box containing 4 inclusive quadrant boxes, each with:
+# - an exclusive main sphere (containing an exclusive inner sphere), plus
+# - two additional exclusive spheres that do not intersect the main sphere.
+def make_boxes_with_nested_spheres_tree() -> Tree:
+    """Create a big box with 4 inclusive boxes, each holding a nested sphere and 2 non-intersecting spheres."""
+    tree = Tree(type_key="boxes_with_nested_spheres")
+
+    big_path = PurePath("big_box")
+    big_node = Node(geometry=Box(center=(0.0, 0.0, 0.0), dimensions=(20.0, 20.0, 12.0)))
+    tree.nodes[big_path] = big_node
+
+    quadrants = {
+        "bottom_left": (-5.0, -5.0, 0.0),
+        "bottom_right": (5.0, -5.0, 0.0),
+        "top_left": (-5.0, 5.0, 0.0),
+        "top_right": (5.0, 5.0, 0.0),
+    }
+
+    box_children = []
+    for name, (cx, cy, cz) in quadrants.items():
+        box_path = big_path / name
+        box_node = Node(geometry=Box(center=(cx, cy, cz), dimensions=(10.0, 10.0, 12.0)), mixture=aluminium)
+        tree.nodes[box_path] = box_node
+        box_children.append((box_path, box_node))
+
+        # Main exclusive sphere with an exclusive inner sphere inside it
+        main_sphere_path = box_path / "main_sphere"
+        main_sphere_node = Node(geometry=Ball(center=(cx, cy, cz), radius=2.0), mixture=aluminium)
+        tree.nodes[main_sphere_path] = main_sphere_node
+
+        inner_sphere_path = main_sphere_path / "inner_sphere"
+        inner_sphere_node = Node(geometry=Ball(center=(cx, cy, cz), radius=0.9), mixture=aluminium)
+        tree.nodes[inner_sphere_path] = inner_sphere_node
+        tree.exclusive[main_sphere_path] = [(inner_sphere_path, inner_sphere_node)]
+
+        # Two additional exclusive spheres in the box that do not intersect main_sphere
+        extra1_path = box_path / "extra_sphere_1"
+        extra1_node = Node(geometry=Ball(center=(cx - 3.0, cy - 3.0, cz), radius=1.0), mixture=aluminium)
+        tree.nodes[extra1_path] = extra1_node
+
+        extra2_path = box_path / "extra_sphere_2"
+        extra2_node = Node(geometry=Ball(center=(cx + 3.0, cy + 3.0, cz), radius=1.0), mixture=aluminium)
+        tree.nodes[extra2_path] = extra2_node
+
+        tree.exclusive[box_path] = [
+            (main_sphere_path, main_sphere_node),
+            (extra1_path, extra1_node),
+            (extra2_path, extra2_node),
+        ]
+
+    tree.inclusive[big_path] = box_children
+    return tree
+
+
+def make_lattice_example_tree():
+    """Minimal example of repeating a single rod across a 3x3 CartesianLattice using CartesianGrid.
+
+    1. Define ONE unit-cell rod (centered at the origin).
+    2. Define the 2D CartesianLattice (shape=(3, 3), cell spacing=(4, 4) cm, height=12 cm).
+    3. Map the same rod to every site ('A1'..'C3') in a CartesianGrid via `CartesianGrid.from_lattice`.
+    """
+    from coremaker.grids.cartgrid import CartesianGrid, cartesian_sites
+    from coremaker.grids.lattice import CartesianLattice
+
+    # 1. Define ONE unit-cell rod (centered at (0, 0, 0))
+    rod = Tree(type_key="unit_rod")
+    rod_path = PurePath("rod")
+    rod.nodes[rod_path] = Node(
+        geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=1.2, length=10.0, axis=(0.0, 0.0, 1.0)),
+        mixture=aluminium,
+    )
+
+    # 2. Define the 3x3 CartesianLattice (spacing = 4x4 cm, height = 12 cm)
+    lattice = CartesianLattice(
+        center=(0.0, 0.0, 0.0),
+        shape=(3, 3),
+        dimensions=(4.0, 4.0),
+        height=12.0,
+        mixture=aluminium,
+    )
+
+    # 3. Repeat that same rod at every site ('A1'..'C3') in a CartesianGrid
+    contents = {site: rod for site in cartesian_sites(lattice.shape)}
+    grid = CartesianGrid.from_lattice(contents=contents, lattice=lattice)
+    return grid
+
+
 # Entry point when running this file directly (e.g. `py -m coremaker.GUI.test_gui overlap`).
 # Builds one of the demo trees above and hands it to `show_tree()` in app.py.
 if __name__ == "__main__":
-    mode = "overlap"
+    mode = "nested_spheres"
     if mode == "mixed":
         show_tree(make_mixed_shapes_tree(), title="Mixed Shapes — 3D Tree Viewer")
     elif mode == "overlap":
@@ -182,5 +266,9 @@ if __name__ == "__main__":
         show_tree(createSphere(), title="spheres")
     elif mode == "ball_cylinder":
         show_tree(make_ball_with_cylinder_tree(), title="Ball with Cylinder — 3D Tree Viewer")
+    elif mode == "nested_spheres":
+        show_tree(make_boxes_with_nested_spheres_tree(), title="Boxes with Nested Spheres — 3D Tree Viewer")
+    elif mode == "lattice":
+        show_tree(make_lattice_example_tree(), title="3x3 CartesianLattice Example — 3D Tree Viewer")
     else:
         show_tree(make_four_boxes_tree(), title="Four Boxes in a Box — 3D Tree Viewer")
