@@ -25,13 +25,14 @@ from pathlib import Path, PurePath
 import isotopes
 import numpy as np
 from PySide6.QtWidgets import QApplication
-
+from coremaker.grids.cartgrid import CartesianGrid, cartesian_sites
+from coremaker.grids.lattice import CartesianLattice
 from coremaker.geometries.annulus import Annulus
 from coremaker.geometries.ball import Ball
 from coremaker.geometries.box import Box
 from coremaker.geometries.cylinder import FiniteCylinder
 from coremaker.geometries.hex import HexPrism
-from coremaker.GUI.app import TreeViewerWindow, show_tree
+from coremaker.GUI.app import ViewerWindow, display_interface
 from coremaker.GUI.meshes import extract_clean_edges, geometry_to_mesh, tree_to_meshes
 from coremaker.geometries.holed import ConcreteHoledGeometry
 from coremaker.materials.aluminium import aluminium
@@ -221,54 +222,120 @@ def make_boxes_with_nested_spheres_tree() -> Tree:
     return tree
 
 
-def make_lattice_example_tree():
-    """Minimal example of repeating a single rod across a 3x3 CartesianLattice using CartesianGrid.
 
-    1. Define ONE unit-cell rod (centered at the origin).
-    2. Define the 2D CartesianLattice (shape=(3, 3), cell spacing=(4, 4) cm, height=12 cm).
-    3. Map the same rod to every site ('A1'..'C3') in a CartesianGrid via `CartesianGrid.from_lattice`.
-    """
+def make_core_example():
+    """Create a Core combining a fixed ex-grid Tree (pool + reflector + lattice) and a populated Grid."""
+    from coremaker.core import Core
     from coremaker.grids.cartgrid import CartesianGrid, cartesian_sites
     from coremaker.grids.lattice import CartesianLattice
 
-    # 1. Define ONE unit-cell rod (centered at (0, 0, 0))
-    rod = Tree(type_key="unit_rod")
-    rod_path = PurePath("rod")
-    rod.nodes[rod_path] = Node(
+    # 1. Define two movable rod Trees: a fuel rod (cladding + fuel meat) and a control rod
+    fuel_rod = Tree(type_key="fuel_rod")
+    clad_p = PurePath("cladding")
+    meat_p = clad_p / "fuel_meat"
+    fuel_rod.nodes[clad_p] = Node(
         geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=1.2, length=10.0, axis=(0.0, 0.0, 1.0)),
         mixture=aluminium,
     )
+    fuel_rod.nodes[meat_p] = Node(
+        geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=0.8, length=9.0, axis=(0.0, 0.0, 1.0)),
+        mixture=aluminium,
+    )
+    fuel_rod.exclusive[clad_p] = [(meat_p, fuel_rod.nodes[meat_p])]
 
-    # 2. Define the 3x3 CartesianLattice (spacing = 4x4 cm, height = 12 cm)
+    control_rod = Tree(type_key="control_rod")
+    ctrl_p = PurePath("absorber")
+    control_rod.nodes[ctrl_p] = Node(
+        geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=1.0, length=11.0, axis=(0.0, 0.0, 1.0)),
+        mixture=aluminium,
+    )
+
+    # 2. Define the 3x3 CartesianLattice and populate its CartesianGrid (control rod at center B2)
     lattice = CartesianLattice(
         center=(0.0, 0.0, 0.0),
         shape=(3, 3),
         dimensions=(4.0, 4.0),
         height=12.0,
+        mixture=None,
+    )
+    contents = {
+        site: (control_rod if site == "B2" else fuel_rod)
+        for site in cartesian_sites(lattice.shape)
+    }
+    grid = CartesianGrid.from_lattice(contents=contents, lattice=lattice)
+
+    # 3. Build the fixed ex-grid Core Tree containing a pool, an outer reflector ring, and the lattice leaf
+    core_tree = Tree(type_key="demo_core")
+    pool_p = PurePath("reactor_pool")
+    refl_p = pool_p / "reflector"
+    lat_p = pool_p / "core_lattice"
+
+    core_tree.nodes[pool_p] = Node(geometry=Box(center=(0.0, 0.0, 0.0), dimensions=(26.0, 26.0, 18.0)))
+    core_tree.nodes[refl_p] = Node(
+        geometry=Annulus(center=(0.0, 0.0, 0.0), inner_radius=9.5, outer_radius=12.0, length=14.0, axis=(0.0, 0.0, 1.0)),
+        mixture=aluminium,
+    )
+    core_tree.nodes[lat_p] = lattice
+    core_tree.exclusive[pool_p] = [(refl_p, core_tree.nodes[refl_p]), (lat_p, lattice)]
+
+    return Core(grid=grid, aliases={}, tree=core_tree)
+
+
+def make_grid_example():
+    """Create a standalone 3x3 CartesianGrid (no Core wrapper) with fuel rods and a center control rod."""
+    
+
+    fuel_rod = Tree(type_key="fuel_rod")
+    clad_p = PurePath("cladding")
+    meat_p = clad_p / "fuel_meat"
+    fuel_rod.nodes[clad_p] = Node(
+        geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=1.2, length=10.0, axis=(0.0, 0.0, 1.0)),
+        mixture=aluminium,
+    )
+    fuel_rod.nodes[meat_p] = Node(
+        geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=0.8, length=9.0, axis=(0.0, 0.0, 1.0)),
+        mixture=aluminium,
+    )
+    fuel_rod.exclusive[clad_p] = [(meat_p, fuel_rod.nodes[meat_p])]
+
+    control_rod = Tree(type_key="control_rod")
+    ctrl_p = PurePath("absorber")
+    control_rod.nodes[ctrl_p] = Node(
+        geometry=FiniteCylinder(center=(0.0, 0.0, 0.0), radius=1.0, length=11.0, axis=(0.0, 0.0, 1.0)),
         mixture=aluminium,
     )
 
-    # 3. Repeat that same rod at every site ('A1'..'C3') in a CartesianGrid
-    contents = {site: rod for site in cartesian_sites(lattice.shape)}
-    grid = CartesianGrid.from_lattice(contents=contents, lattice=lattice)
-    return grid
+    lattice = CartesianLattice(
+        center=(0.0, 0.0, 0.0),
+        shape=(3, 3),
+        dimensions=(4.0, 4.0),
+        height=12.0,
+        mixture=None,
+    )
+    contents = {
+        site: (control_rod if site == "B2" else fuel_rod)
+        for site in cartesian_sites(lattice.shape)
+    }
+    return CartesianGrid.from_lattice(contents=contents, lattice=lattice)
 
 
-# Entry point when running this file directly (e.g. `py -m coremaker.GUI.test_gui overlap`).
-# Builds one of the demo trees above and hands it to `show_tree()` in app.py.
+# Entry point when running this file directly (e.g. `py -m coremaker.GUI.test_gui`).
+# Builds one of the demo objects above and hands it to `display_interface()` in app.py.
 if __name__ == "__main__":
-    mode = "nested_spheres"
+    mode = "grid"
     if mode == "mixed":
-        show_tree(make_mixed_shapes_tree(), title="Mixed Shapes — 3D Tree Viewer")
+        display_interface(make_mixed_shapes_tree(), title="Mixed Shapes — 3D Viewer")
     elif mode == "overlap":
-        show_tree(make_overlapping_boxes_tree(), title="Overlapping Boxes (Red Overlap)")
+        display_interface(make_overlapping_boxes_tree(), title="Overlapping Boxes (Red Overlap)")
     elif mode == "spheres":
-        show_tree(createSphere(), title="spheres")
+        display_interface(createSphere(), title="Spheres — 3D Viewer")
     elif mode == "ball_cylinder":
-        show_tree(make_ball_with_cylinder_tree(), title="Ball with Cylinder — 3D Tree Viewer")
+        display_interface(make_ball_with_cylinder_tree(), title="Ball with Cylinder — 3D Viewer")
     elif mode == "nested_spheres":
-        show_tree(make_boxes_with_nested_spheres_tree(), title="Boxes with Nested Spheres — 3D Tree Viewer")
-    elif mode == "lattice":
-        show_tree(make_lattice_example_tree(), title="3x3 CartesianLattice Example — 3D Tree Viewer")
+        display_interface(make_boxes_with_nested_spheres_tree(), title="Boxes with Nested Spheres — 3D Viewer")
+    elif mode == "grid":
+        display_interface(make_grid_example(), title="3x3 CartesianGrid — 3D Viewer")
+    elif mode == "core":
+        display_interface(make_core_example(), title="Core (Pool + Reflector + 3x3 Lattice) — 3D Viewer")
     else:
-        show_tree(make_four_boxes_tree(), title="Four Boxes in a Box — 3D Tree Viewer")
+        display_interface(make_four_boxes_tree(), title="Four Boxes in a Box — 3D Viewer")

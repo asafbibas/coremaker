@@ -1,4 +1,4 @@
-"""White-background collapsible Qt node selector panel for a coremaker Tree."""
+"""White-background collapsible Qt node selector panel for coremaker objects (Trees, Grids, and Cores)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from coremaker.tree import Tree
+from ..tree import Tree
 
 
 # Extract root paths and a parent-to-children mapping from a coremaker Tree.
@@ -100,6 +101,8 @@ class NodeSelectorPanel(QWidget):
         on_selection_change: Callable[[set[PurePath]], None],
         colors: dict[PurePath, str] | None = None,
         initially_selected: Iterable[PurePath] | None = None,
+        initially_collapsed: Iterable[PurePath] | None = None,
+        hide_relation_paths: Iterable[PurePath] | None = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -110,7 +113,9 @@ class NodeSelectorPanel(QWidget):
 
         self.roots, self.children_map = build_tree_hierarchy(tree)
         self.relation_map = build_relation_map(tree)
+        self._hide_relation_paths: set[PurePath] = set(hide_relation_paths) if hide_relation_paths else set()
         initial_set = set(tree.nodes.keys()) if initially_selected is None else set(initially_selected)
+        collapsed_set = set(initially_collapsed) if initially_collapsed is not None else set()
         self._items: dict[PurePath, QTreeWidgetItem] = {}
 
         _apply_white_palette(self)
@@ -119,12 +124,25 @@ class NodeSelectorPanel(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
-        # Header with All / None buttons
+        # Header with Select from View, All, and None buttons
         header = QHBoxLayout()
         title = QLabel("Nodes")
         title.setStyleSheet("font-weight: bold; font-size: 13px; color: #111111; background: white;")
         header.addWidget(title)
         header.addStretch()
+
+        self.btn_select_from_view = QPushButton("Select from View")
+        self.btn_select_from_view.setCheckable(True)
+        self.btn_select_from_view.setChecked(False)
+        self.btn_select_from_view.setStyleSheet(
+            "QPushButton { background: white; color: #111111; border: 1px solid #cccccc; "
+            "border-radius: 3px; padding: 2px 10px; }"
+            "QPushButton:hover { background: #f0f0f0; }"
+            "QPushButton:checked { background-color: #66bb6a; color: white; font-weight: bold; "
+            "border: 1px solid #4caf50; padding: 2px 10px; }"
+        )
+        self.btn_select_from_view.setMinimumWidth(self.btn_select_from_view.sizeHint().width() + 16)
+        header.addWidget(self.btn_select_from_view)
 
         btn_all = QPushButton("All")
         btn_none = QPushButton("None")
@@ -140,6 +158,31 @@ class NodeSelectorPanel(QWidget):
         header.addWidget(btn_all)
         header.addWidget(btn_none)
         layout.addLayout(header)
+
+        # Compact search/filter box + Search button (runs only on button click or Enter)
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(0, 0, 0, 0)
+        search_row.setSpacing(4)
+
+        self.filter_input = QLineEdit()
+        self.filter_input.setPlaceholderText("Enter name from selected objects")
+        self.filter_input.setClearButtonEnabled(True)
+        self.filter_input.setStyleSheet(
+            "QLineEdit { background: white; color: #111111; border: 1px solid #cccccc; "
+            "border-radius: 3px; padding: 3px 6px; font-size: 12px; }"
+        )
+        self.filter_input.returnPressed.connect(lambda: self.apply_filter(self.filter_input.text()))
+        search_row.addWidget(self.filter_input, stretch=1)
+
+        self.btn_search = QPushButton("Search")
+        self.btn_search.setStyleSheet(
+            "QPushButton { background: white; color: #111111; border: 1px solid #cccccc; "
+            "border-radius: 3px; padding: 3px 8px; font-size: 12px; }"
+            "QPushButton:hover { background: #f0f0f0; }"
+        )
+        self.btn_search.clicked.connect(lambda: self.apply_filter(self.filter_input.text()))
+        search_row.addWidget(self.btn_search)
+        layout.addLayout(search_row)
 
         # Collapsible white QTreeWidget keeping native expand/collapse arrows
         self.tree_widget = QTreeWidget()
@@ -157,6 +200,9 @@ class NodeSelectorPanel(QWidget):
 
         self._populate(initial_set)
         self.tree_widget.expandAll()
+        for path in collapsed_set:
+            if path in self._items:
+                self._items[path].setExpanded(False)
         self.tree_widget.itemChanged.connect(self._on_item_changed)
 
     # Populate the QTreeWidget recursively from the coremaker Tree hierarchy.
@@ -165,7 +211,11 @@ class NodeSelectorPanel(QWidget):
 
         def _add(path: PurePath, parent_item: QTreeWidgetItem | None) -> None:
             label = path.name or str(path)
-            rel_label = "" if parent_item is None else self.relation_map.get(path, "")
+            rel_label = (
+                ""
+                if (parent_item is None or path in self._hide_relation_paths)
+                else self.relation_map.get(path, "")
+            )
             item = QTreeWidgetItem([label, rel_label])
             item.setData(0, Qt.ItemDataRole.UserRole, path)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -201,6 +251,69 @@ class NodeSelectorPanel(QWidget):
         """Return the relationship text shown to the right of `path` (empty string for roots)."""
         return self._items[path].text(1)
 
+    # Filter visible tree items by node name only (among currently checked/selected items),
+    # showing full paths whenever multiple matching items share the same short name.
+    def apply_filter(self, text: str) -> None:
+        """Filter the tree to checked items whose name contains `text`, disambiguating duplicates with paths."""
+        query = text.strip().lower()
+
+        if not query:
+            for path, item in self._items.items():
+                item.setText(0, path.name or str(path))
+                item.setHidden(False)
+            return
+
+        # 1. Identify all checked items whose short name matches the query
+        matched_paths: set[PurePath] = set()
+        name_counts: dict[str, int] = {}
+        for path, item in self._items.items():
+            if item.checkState(0) != Qt.CheckState.Checked:
+                continue
+            short_name = path.name or str(path)
+            if query in short_name.lower():
+                matched_paths.add(path)
+                name_counts[short_name] = name_counts.get(short_name, 0) + 1
+
+        # 2. Update display text (show full path when 2+ matches share the same short name)
+        for path, item in self._items.items():
+            short_name = path.name or str(path)
+            if path in matched_paths and name_counts.get(short_name, 0) > 1:
+                item.setText(0, str(path).replace("\\", "/"))
+            else:
+                item.setText(0, short_name)
+
+        # 3. Show matched items and their ancestors; hide everything else
+        def _apply_visibility(item: QTreeWidgetItem) -> bool:
+            path = item.data(0, Qt.ItemDataRole.UserRole)
+            self_match = path in matched_paths
+            any_child_visible = False
+            for i in range(item.childCount()):
+                if _apply_visibility(item.child(i)):
+                    any_child_visible = True
+            visible = self_match or any_child_visible
+            item.setHidden(not visible)
+            if any_child_visible:
+                item.setExpanded(True)
+            return visible
+
+        for i in range(self.tree_widget.topLevelItemCount()):
+            _apply_visibility(self.tree_widget.topLevelItem(i))
+
+    # Expand ancestors, scroll to, and highlight a specific node in the tree panel (used by 3D click-to-select).
+    def highlight_and_focus_node(self, path: PurePath) -> None:
+        """Expand ancestors of `path`, select/highlight it, and scroll it into view."""
+        item = self._items.get(path)
+        if item is None:
+            return
+        parent = item.parent()
+        while parent is not None:
+            parent.setHidden(False)
+            parent.setExpanded(True)
+            parent = parent.parent()
+        item.setHidden(False)
+        self.tree_widget.setCurrentItem(item)
+        self.tree_widget.scrollToItem(item)
+
     # Recursively set the checkbox state of a tree item and all its descendants.
     def _set_subtree_checked(self, item: QTreeWidgetItem, state: Qt.CheckState) -> None:
         item.setCheckState(0, state)
@@ -220,6 +333,8 @@ class NodeSelectorPanel(QWidget):
             finally:
                 self._updating = False
         self.on_selection_change(self.get_selected_paths())
+        if self.filter_input.text().strip():
+            self.apply_filter(self.filter_input.text())
 
     # Programmatically select or unselect a node (propagating to children only if collapsed), then notify the viewer.
     def set_node_selected(self, path: PurePath, selected: bool) -> None:
@@ -235,6 +350,8 @@ class NodeSelectorPanel(QWidget):
         finally:
             self._updating = False
         self.on_selection_change(self.get_selected_paths())
+        if self.filter_input.text().strip():
+            self.apply_filter(self.filter_input.text())
 
     # Programmatically expand or collapse a node's subtree in the tree widget.
     def set_node_expanded(self, path: PurePath, expanded: bool) -> None:
@@ -264,6 +381,8 @@ class NodeSelectorPanel(QWidget):
         finally:
             self._updating = False
         self.on_selection_change(self.get_selected_paths())
+        if self.filter_input.text().strip():
+            self.apply_filter(self.filter_input.text())
 
     # Uncheck all node checkboxes and notify the viewer.
     def clear_all(self) -> None:
@@ -274,3 +393,5 @@ class NodeSelectorPanel(QWidget):
         finally:
             self._updating = False
         self.on_selection_change(self.get_selected_paths())
+        if self.filter_input.text().strip():
+            self.apply_filter(self.filter_input.text())

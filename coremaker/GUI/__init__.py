@@ -1,5 +1,5 @@
-"""Interactive 3D desktop GUI for visualizing coremaker Trees."""
+"""Interactive 3D desktop GUI for visualizing coremaker objects (Trees, Grids, and Cores)."""
 
-from coremaker.GUI.app import TreeViewerWindow, show_tree
+from .app import ViewerWindow, display_interface
 
-__all__ = ["TreeViewerWindow", "show_tree"]
+__all__ = ["ViewerWindow", "display_interface"]

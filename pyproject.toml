@@ -45,6 +45,12 @@ test = [
     "pytest-regressions",
     "hypothesis"
 ]
+gui = [
+    "PySide6",
+    "pyvista",
+    "pyvistaqt",
+    "vtk",
+]
 
 [tool.setuptools.packages.find]
 include = ['coremaker*']

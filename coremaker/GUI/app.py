@@ -26,15 +26,111 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
+from coremaker.geometries.infinite import infiniteGeometry
 from coremaker.GUI.meshes import extract_clean_edges, geometry_to_mesh, tree_to_world_geometries
 from coremaker.GUI.node_panel import NodeSelectorPanel
 from coremaker.GUI.overlaps import analyze_selected_overlaps, build_ancestors_map
-from coremaker.tree import Tree
+from coremaker.protocols.core import Core as CoreProtocol
+from coremaker.protocols.grid import Grid
+from coremaker.transform import Transform
+from coremaker.tree import ChildType, Node, Tree
 
 # Uniform solid color for all nodes (borders distinguish individual nodes)
 _NODE_COLOR = "#a8c6e0"
+_HIGHLIGHT_COLOR = "#ff9800"
 _BORDER_COLOR = "#111111"
 _OVERLAP_COLOR = "#e53935"
+
+
+def _attach_grid_sites_to_tree(
+    display_tree: Tree,
+    grid: Grid,
+    lat_paths: dict[object, PurePath],
+    initially_collapsed: set[PurePath],
+    hide_relation_paths: set[PurePath],
+) -> None:
+    """Attach a Grid's populated sites under their corresponding lattice nodes in `display_tree`."""
+    grouped: dict[tuple[object, str], list[tuple[str, Tree, tuple[int, ...]]]] = {}
+    for site, rod in grid.items():
+        lat, indices = grid.site_index(site)
+        type_name = getattr(rod, "type_key", None) or "element"
+        grouped.setdefault((lat, type_name), []).append((str(site), rod, indices))
+
+    for (lat, type_name), entries in grouped.items():
+        lat_path = lat_paths[lat]
+        display_tree.exclusive.setdefault(lat_path, [])
+        group_label = f"{type_name} ({len(entries)})"
+        group_path = lat_path / group_label
+        group_node = Node(geometry=infiniteGeometry, mixture=None)
+        display_tree.nodes[group_path] = group_node
+        display_tree.exclusive[lat_path].append((group_path, group_node))
+        display_tree.exclusive[group_path] = []
+        initially_collapsed.add(group_path)
+        hide_relation_paths.add(group_path)
+
+        for site_name, rod, indices in entries:
+            site_tf = Transform(lat.center(indices))
+            site_path = group_path / site_name
+            site_node = Node(geometry=infiniteGeometry, transform=site_tf, mixture=None)
+            display_tree.nodes[site_path] = site_node
+            display_tree.exclusive[group_path].append((site_path, site_node))
+            initially_collapsed.add(site_path)
+            hide_relation_paths.add(site_path)
+            if isinstance(rod, Tree):
+                for rod_root, _ in rod.roots():
+                    hide_relation_paths.add(site_path / rod_root)
+                display_tree.graft(rod, site_path, ChildType.exclusive)
+
+
+def grid_to_display_tree(grid: Grid) -> tuple[Tree, set[PurePath], set[PurePath]]:
+    """Convert any coremaker `Grid` (e.g. CartesianGrid, HexagonalGrid) into a display `Tree`.
+
+    Sites are grouped under their lattice by rod `type_key` (falling back to `'element'`),
+    and group nodes are returned in `initially_collapsed` so large lattices start compact.
+    Returns `(display_tree, initially_collapsed, hide_relation_paths)` where `hide_relation_paths`
+    hides relationship labels on lattice/group/site/rod-root nodes so only children inside a
+    `Tree` show inclusive/exclusive/externally exclusive labels.
+    """
+    display_tree = Tree(type_key=type(grid).__name__)
+    initially_collapsed: set[PurePath] = set()
+    hide_relation_paths: set[PurePath] = set()
+
+    lattices = list(grid.lattices)
+    lat_paths: dict[object, PurePath] = {}
+    for idx, lat in enumerate(lattices):
+        shape_str = "x".join(str(s) for s in getattr(lat, "shape", ()))
+        base_name = f"lattice_{shape_str}" if shape_str else f"lattice_{idx}"
+        lat_path = PurePath(base_name if len(lattices) == 1 else f"{base_name}_{idx}")
+        lat_paths[lat] = lat_path
+        hide_relation_paths.add(lat_path)
+        display_tree.nodes[lat_path] = Node(geometry=lat.geometry, transform=lat.transform, mixture=None)
+        display_tree.exclusive[lat_path] = []
+
+    _attach_grid_sites_to_tree(display_tree, grid, lat_paths, initially_collapsed, hide_relation_paths)
+    return display_tree, initially_collapsed, hide_relation_paths
+
+
+def core_to_display_tree(core: CoreProtocol) -> tuple[Tree, set[PurePath], set[PurePath]]:
+    """Convert a coremaker `Core` (fixed ex-grid `Tree` + movable `Grid`) into a display `Tree`."""
+    src_tree = core.tree
+    display_tree = Tree(type_key=src_tree.type_key or "Core")
+    display_tree.nodes = dict(src_tree.nodes)
+    display_tree.inclusive = {p: list(v) for p, v in src_tree.inclusive.items()}
+    display_tree.exclusive = {p: list(v) for p, v in src_tree.exclusive.items()}
+    display_tree.external_exclusive = {p: list(v) for p, v in src_tree.external_exclusive.items()}
+
+    initially_collapsed: set[PurePath] = set()
+    hide_relation_paths: set[PurePath] = set()
+    lat_paths: dict[object, PurePath] = {}
+
+    for lat in core.grid.lattices:
+        lat_path = src_tree.lookup(lat)
+        lat_paths[lat] = lat_path
+        # Render lattice container as wireframe so rods inside remain clearly visible
+        display_tree.nodes[lat_path] = Node(geometry=lat.geometry, transform=lat.transform, mixture=None)
+
+    _attach_grid_sites_to_tree(display_tree, core.grid, lat_paths, initially_collapsed, hide_relation_paths)
+    return display_tree, initially_collapsed, hide_relation_paths
 
 # Strict axis-aligned plane definitions:
 # plane_key -> (axis_index, intercept_axis_name, default_camera_outward_normal)
@@ -50,13 +146,13 @@ _PLANE_SPECS: dict[str, tuple[int, str, tuple[float, float, float]]] = {
 _INTERCEPT_RE = re.compile(r"^\s*(?:([xyzXYZ])\s*=\s*)?([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*$")
 
 
-class TreeViewerWindow(QMainWindow):
-    """Two-pane desktop window: PyVista 3D viewport on the left, white node tree on the right."""
+class ViewerWindow(QMainWindow):
+    """Two-pane 3D viewer window: PyVista viewport on the left, collapsible node hierarchy on the right."""
 
     def __init__(
         self,
-        tree: Tree,
-        title: str = "CoreMaker 3D Tree Viewer",
+        obj: Tree | Grid | CoreProtocol,
+        title: str = "CoreMaker 3D Viewer",
         opacity: float = 1.0,
         parent: QWidget | None = None,
     ):
@@ -64,7 +160,18 @@ class TreeViewerWindow(QMainWindow):
         self.setWindowTitle(title)
         self.resize(1160, 720)
 
+        if isinstance(obj, CoreProtocol):
+            tree, initially_collapsed, hide_relation_paths = core_to_display_tree(obj)
+        elif isinstance(obj, Grid):
+            tree, initially_collapsed, hide_relation_paths = grid_to_display_tree(obj)
+        else:
+            tree = obj
+            initially_collapsed = set()
+            hide_relation_paths = set()
+
         self.tree = tree
+        self._initially_collapsed = initially_collapsed
+        self._hide_relation_paths = hide_relation_paths
         self.opacity = opacity
 
         # Transform each node's geometry into world coordinates, then convert to PyVista meshes and sharp edges.
@@ -100,9 +207,13 @@ class TreeViewerWindow(QMainWindow):
         # Overlap rendering hierarchy state: False = normal depth testing, True = drawn on top (Layer 1)
         self._overlaps_on_top: bool = False
 
-        # Right-click camera panning state
+        # Right-click camera panning state and left-click 3D picking state
         self._is_right_panning: bool = False
         self._pan_last_pos: QPointF | None = None
+        self._left_press_pos: QPointF | None = None
+        self._select_from_view: bool = False
+        self._highlighted_path: PurePath | None = None
+        self._actor_to_path: dict[object, PurePath] = {}
 
         # Warning box collapse state
         self._warnings_collapsed: bool = False
@@ -261,11 +372,15 @@ class TreeViewerWindow(QMainWindow):
 
         left_layout.addWidget(viewport_container, stretch=1)
 
-        # Right pane: white-background collapsible node tree with relationship labels
+        # Right pane: white-background collapsible node tree with relationship labels & filter
         self.panel = NodeSelectorPanel(
             tree=self.tree,
             on_selection_change=self._on_selection_change,
+            initially_collapsed=self._initially_collapsed,
+            hide_relation_paths=self._hide_relation_paths,
         )
+        self.btn_select_from_view = self.panel.btn_select_from_view
+        self.btn_select_from_view.toggled.connect(self.set_select_from_view)
 
         splitter.addWidget(left_container)
         splitter.addWidget(self.panel)
@@ -472,6 +587,18 @@ class TreeViewerWindow(QMainWindow):
         self.plotter.camera_set = True
         self.plotter.render()
 
+    # Toggle whether clicking a mesh in the 3D viewport selects/highlights it in the Nodes tree.
+    def set_select_from_view(self, enabled: bool) -> None:
+        """Enable or disable 3D click-to-select highlighting."""
+        self._select_from_view = bool(enabled)
+        if self.btn_select_from_view.isChecked() != self._select_from_view:
+            self.btn_select_from_view.blockSignals(True)
+            self.btn_select_from_view.setChecked(self._select_from_view)
+            self.btn_select_from_view.blockSignals(False)
+        self._update_toolbar_styles()
+        if not self._select_from_view and self._highlighted_path is not None:
+            self.set_highlighted_node(None)
+
     # Toggle whether red overlap meshes render on top of everything (Layer 1) or with normal depth testing (Layer 0).
     def set_overlaps_on_top(self, enabled: bool) -> None:
         """Set whether overlap meshes render on top of all geometry or obey normal depth occlusion."""
@@ -559,9 +686,11 @@ class TreeViewerWindow(QMainWindow):
                     self._is_right_panning = True
                     self._pan_last_pos = event.position()
                     return True
-                # In 2D locked mode, block left-click camera rotation
-                if self._camera_locked and event.button() == Qt.MouseButton.LeftButton:
-                    return True
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self._left_press_pos = event.position()
+                    # In 2D locked mode, block left-click camera rotation
+                    if self._camera_locked:
+                        return True
 
             elif etype == QEvent.Type.MouseMove:
                 if self._is_right_panning and self._pan_last_pos is not None:
@@ -579,8 +708,16 @@ class TreeViewerWindow(QMainWindow):
                     self._is_right_panning = False
                     self._pan_last_pos = None
                     return True
-                if self._camera_locked and event.button() == Qt.MouseButton.LeftButton:
-                    return True
+                if event.button() == Qt.MouseButton.LeftButton:
+                    press_pos = self._left_press_pos
+                    self._left_press_pos = None
+                    if self._select_from_view and press_pos is not None:
+                        rel_pos = event.position()
+                        moved = float(np.hypot(rel_pos.x() - press_pos.x(), rel_pos.y() - press_pos.y()))
+                        if moved <= 5.0:
+                            self._pick_node_at_widget_pos(rel_pos)
+                    if self._camera_locked:
+                        return True
 
             elif etype == QEvent.Type.Wheel and self._camera_locked and self._cut_enabled:
                 delta_y = event.angleDelta().y()
@@ -593,12 +730,39 @@ class TreeViewerWindow(QMainWindow):
 
         return super().eventFilter(obj, event)
 
+    # Return the node PurePath under a Qt widget position (or None if empty background).
+    def _get_node_at_widget_pos(self, pos: QPointF) -> PurePath | None:
+        dpr = float(self.plotter.interactor.devicePixelRatioF())
+        x = pos.x() * dpr
+        y = (self.plotter.interactor.height() - pos.y()) * dpr
+        picker = vtk.vtkPropPicker()
+        picker.Pick(x, y, 0.0, self.plotter.renderer)
+        actor = picker.GetActor()
+        return self._actor_to_path.get(actor) if actor is not None else None
+
+    # Pick the 3D node under a Qt widget click position, highlight it, and focus it in the tree panel.
+    def _pick_node_at_widget_pos(self, pos: QPointF) -> None:
+        self.set_highlighted_node(self._get_node_at_widget_pos(pos))
+
+    # Programmatically highlight a node in 3D (orange) and auto-expand/select it in the tree panel.
+    def set_highlighted_node(self, path: PurePath | None) -> None:
+        """Highlight `path` in the 3D viewport and focus it in the right-hand node tree."""
+        if path == self._highlighted_path:
+            if path is not None:
+                self.panel.highlight_and_focus_node(path)
+            return
+        self._highlighted_path = path
+        if path is not None:
+            self.panel.highlight_and_focus_node(path)
+        self._rebuild_scene(reset_camera=False)
+
     # Remove all surface, edge, slice, cap, and overlap actors from both renderers.
     def _clear_mesh_actors(self) -> None:
         for actor_dict in (self._surface_actors, self._edge_actors, self._slice_actors, self._cap_actors):
             for actor in actor_dict.values():
                 self.plotter.remove_actor(actor, render=False)
             actor_dict.clear()
+        self._actor_to_path.clear()
         for actor in self._overlap_actors_overlay:
             self._overlap_renderer.RemoveActor(actor)
         self._overlap_actors_overlay.clear()
@@ -680,7 +844,7 @@ class TreeViewerWindow(QMainWindow):
             if mesh is None or mesh.n_points == 0:
                 continue
 
-            color = self.colors[path]
+            color = _HIGHLIGHT_COLOR if path == self._highlighted_path else self.colors[path]
             has_material = self.tree.nodes[path].mixture is not None
             if self._cut_enabled:
                 clipped = mesh.clip(
@@ -690,7 +854,7 @@ class TreeViewerWindow(QMainWindow):
                 )
                 if clipped.n_points > 0:
                     if has_material:
-                        self._surface_actors[path] = self.plotter.add_mesh(
+                        surf_actor = self.plotter.add_mesh(
                             clipped,
                             color=color,
                             opacity=self.opacity,
@@ -699,6 +863,8 @@ class TreeViewerWindow(QMainWindow):
                             culling="back",
                             render=False,
                         )
+                        self._surface_actors[path] = surf_actor
+                        self._actor_to_path[surf_actor] = path
                     clipped_edges = extract_clean_edges(clipped)
                     if clipped_edges.n_points > 0:
                         self._edge_actors[path] = self.plotter.add_mesh(
@@ -715,7 +881,7 @@ class TreeViewerWindow(QMainWindow):
                     if has_material:
                         cap = self._triangulate_slice_cap(sliced)
                         if cap.n_points > 0 and cap.n_cells > 0:
-                            self._cap_actors[path] = self.plotter.add_mesh(
+                            cap_actor = self.plotter.add_mesh(
                                 cap,
                                 color=color,
                                 opacity=self.opacity,
@@ -723,6 +889,8 @@ class TreeViewerWindow(QMainWindow):
                                 show_edges=False,
                                 render=False,
                             )
+                            self._cap_actors[path] = cap_actor
+                            self._actor_to_path[cap_actor] = path
                     self._slice_actors[path] = self.plotter.add_mesh(
                         sliced,
                         color=_BORDER_COLOR,
@@ -732,7 +900,7 @@ class TreeViewerWindow(QMainWindow):
                     )
             else:
                 if has_material:
-                    self._surface_actors[path] = self.plotter.add_mesh(
+                    surf_actor = self.plotter.add_mesh(
                         mesh,
                         color=color,
                         opacity=self.opacity,
@@ -740,6 +908,8 @@ class TreeViewerWindow(QMainWindow):
                         show_edges=False,
                         render=False,
                     )
+                    self._surface_actors[path] = surf_actor
+                    self._actor_to_path[surf_actor] = path
                 edges = self.feature_edges.get(path)
                 if edges is not None and edges.n_points > 0:
                     self._edge_actors[path] = self.plotter.add_mesh(
@@ -853,14 +1023,14 @@ class TreeViewerWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def show_tree(
-    tree: Tree,
-    title: str = "CoreMaker 3D Tree Viewer",
+def display_interface(
+    obj: Tree | Grid | CoreProtocol,
+    title: str = "CoreMaker 3D Viewer",
     opacity: float = 1.0,
-) -> TreeViewerWindow:
-    """Create or reuse a QApplication, open a TreeViewerWindow for `tree`, and run the event loop."""
+) -> ViewerWindow:
+    """Create or reuse a QApplication, open a ViewerWindow for a coremaker object (`Tree`, `Grid`, or `Core`)."""
     app = QApplication.instance() or QApplication(sys.argv)
-    window = TreeViewerWindow(tree=tree, title=title, opacity=opacity)
+    window = ViewerWindow(obj=obj, title=title, opacity=opacity)
     window.show()
     app.exec()
     return window

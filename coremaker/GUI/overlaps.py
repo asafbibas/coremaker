@@ -1,13 +1,15 @@
-"""Material-aware 3D overlap detection for coremaker Trees using PyVista."""
+"""Material-aware 3D overlap detection and warning analysis for coremaker objects using PyVista."""
 
 from __future__ import annotations
 
 from collections import Counter
 from itertools import combinations
 from pathlib import PurePath
+import warnings
 
 import numpy as np
 import pyvista as pv
+import vtk
 
 from coremaker.geometries.box import Box
 from coremaker.GUI.meshes import _dense_matrix
@@ -103,13 +105,23 @@ def compute_pair_overlap(
         return pv.Cube(bounds=overlap_bounds).triangulate()
 
     # General 3D boolean intersection for curved or rotated shapes
+    # Silence VTK/PyVista warnings emitted when bounding boxes overlap but surfaces do not intersect
+    prev_global_warn = vtk.vtkObject.GetGlobalWarningDisplay()
+    prev_verbosity = vtk.vtkLogger.GetCurrentVerbosityCutoff()
     try:
-        inter = mesh_a.boolean_intersection(mesh_b)
+        vtk.vtkObject.SetGlobalWarningDisplay(0)
+        vtk.vtkLogger.SetStderrVerbosity(vtk.vtkLogger.VERBOSITY_OFF)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            inter = mesh_a.boolean_intersection(mesh_b)
         if inter is not None and inter.n_points > 0 and inter.n_cells > 0:
             if _strict_bounds_overlap(inter.bounds, overlap_bounds, eps=eps) is not None:
                 return inter.triangulate()
     except Exception:
         pass
+    finally:
+        vtk.vtkObject.SetGlobalWarningDisplay(prev_global_warn)
+        vtk.vtkLogger.SetStderrVerbosity(prev_verbosity)
 
     return None
 
